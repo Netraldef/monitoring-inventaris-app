@@ -1,0 +1,134 @@
+﻿<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Monitoring Inventaris — Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+  <!-- Chart.js untuk grafik telemetri -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+<!-- ══════════════════════════════════════════════════════════
+     HEADER
+══════════════════════════════════════════════════════════ -->
+<header class="topbar">
+  <div class="topbar__brand">
+    <span class="topbar__title">Monitoring Inventaris</span>
+    <span class="topbar__sub">Multi-Platform Dashboard</span>
+  </div>
+  <div class="topbar__meta">
+    <span id="clock" class="topbar__clock"></span>
+    <span class="topbar__dot" id="conn-dot" title="Status koneksi backend"></span>
+  </div>
+</header>
+
+<!-- ══════════════════════════════════════════════════════════
+     RINGKASAN (Widget Atas)
+══════════════════════════════════════════════════════════ -->
+<main class="main">
+  <section class="summary-grid" id="summary-grid">
+    <div class="stat-card stat-card--blue">
+      <div class="stat-card__label">Total Perangkat</div>
+      <div class="stat-card__value" id="stat-total">—</div>
+    </div>
+    <div class="stat-card stat-card--green">
+      <div class="stat-card__label">Online</div>
+      <div class="stat-card__value" id="stat-online">—</div>
+    </div>
+    <div class="stat-card stat-card--red">
+      <div class="stat-card__label">Offline</div>
+      <div class="stat-card__value" id="stat-offline">—</div>
+    </div>
+    <div class="stat-card stat-card--orange">
+      <div class="stat-card__label">Anomali Aktif</div>
+      <div class="stat-card__value" id="stat-anomaly">—</div>
+    </div>
+  </section>
+
+  <!-- ── PANEL UTAMA: Daftar Perangkat + Detail ──────────────── -->
+  <div class="panel-row">
+
+    <!-- Kiri: Daftar perangkat -->
+    <section class="panel panel--devices">
+      <div class="panel__header">
+        <h2 class="panel__title">Perangkat Terdaftar</h2>
+        <button class="btn btn--sm btn--ghost" id="btn-refresh" title="Refresh">Refresh</button>
+      </div>
+      <div class="device-list" id="device-list">
+        <div class="placeholder">Memuat data perangkat...</div>
+      </div>
+    </section>
+
+    <!-- Kanan: Detail perangkat yang dipilih -->
+    <section class="panel panel--detail" id="panel-detail">
+      <div class="panel__header">
+        <h2 class="panel__title" id="detail-title">Pilih Perangkat</h2>
+      </div>
+
+      <div id="detail-placeholder" class="placeholder detail-placeholder">
+        ← Klik perangkat untuk melihat detail
+      </div>
+
+      <div id="detail-content" class="detail-content hidden">
+
+        <!-- Spesifikasi Hardware -->
+        <div class="spec-grid" id="spec-grid"></div>
+
+        <!-- Metrik real-time -->
+        <div class="metrics-row" id="metrics-row"></div>
+
+        <!-- Grafik telemetri 20 data terakhir -->
+        <div class="chart-wrap">
+          <div class="chart-wrap__header">
+            <span>Riwayat Telemetri (20 data terakhir)</span>
+          </div>
+          <canvas id="chart-telemetry" height="120"></canvas>
+        </div>
+
+        <!-- Anomali aktif perangkat ini -->
+        <div class="anomaly-section">
+          <div class="anomaly-section__header">
+            <span>Anomali Aktif</span>
+            <span class="badge" id="anomaly-count-badge">0</span>
+          </div>
+          <div id="anomaly-list-device"></div>
+        </div>
+
+      </div>
+    </section>
+  </div>
+
+  <!-- ── PANEL BAWAH: Semua Anomali Aktif ──────────────────── -->
+  <section class="panel panel--anomalies">
+    <div class="panel__header">
+      <h2 class="panel__title">Semua Anomali Aktif</h2>
+      <span class="badge badge--red" id="global-anomaly-badge">0</span>
+    </div>
+    <div id="anomaly-global-list">
+      <div class="placeholder">Tidak ada anomali aktif.</div>
+    </div>
+  </section>
+
+</main>
+
+<!-- ══════════════════════════════════════════════════════════
+     MODAL: Riwayat Telemetri Lengkap
+══════════════════════════════════════════════════════════ -->
+<div class="modal-overlay hidden" id="modal-overlay" onclick="closeModal()">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="modal__header">
+      <h3 id="modal-title">Riwayat Telemetri</h3>
+      <button class="btn btn--sm btn--ghost" onclick="closeModal()">Tutup</button>
+    </div>
+    <div class="modal__body" id="modal-body"></div>
+  </div>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>

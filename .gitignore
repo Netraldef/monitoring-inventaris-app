@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Local secrets and generated agent identity
+.env
+**/.env
+agent/device.json
+agent/offline_cache.json
+
+# Runtime output and local database
+*.log
+**/*.log
+*.pid
+**/*.pid
+npm_err.txt
+npm_out.txt
+**/npm_err.txt
+**/npm_out.txt
+backend/data/*.db
+backend/data/*.db-*
+
+# OS metadata
+.DS_Store
+**/.DS_Store
+Thumbs.db

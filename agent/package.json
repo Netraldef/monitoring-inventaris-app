@@ -1,0 +1,15 @@
+{
+  "name": "monitoring-inventaris-agent",
+  "version": "1.0.0",
+  "description": "Agent Node.js untuk pengumpulan data telemetri & inventaris multi-platform",
+  "main": "agent.js",
+  "scripts": {
+    "start": "node agent.js"
+  },
+  "dependencies": {
+    "axios": "^1.6.8",
+    "dotenv": "^16.4.5",
+    "systeminformation": "^5.22.6",
+    "uuid": "^9.0.1"
+  }
+}
