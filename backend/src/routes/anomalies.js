@@ -1,4 +1,4 @@
-﻿/**
+/**
  * routes/anomalies.js  —  dipasang di /api/anomalies
  *
  * GET   /api/anomalies          → semua anomali aktif lintas perangkat
@@ -8,6 +8,7 @@
 
 const express = require('express');
 const { db }  = require('../db/database');
+const { broadcast } = require('../utils/sseClients');
 const router  = express.Router();
 
 // GET /api/anomalies
@@ -33,6 +34,12 @@ router.patch('/:id/resolve', (req, res) => {
 
   db.prepare(`UPDATE anomaly_logs SET is_resolved=1, resolved_at=datetime('now','utc') WHERE id=?`)
     .run(req.params.id);
+  broadcast('update', {
+    reason: 'anomaly_resolved',
+    anomaly_id: row.id,
+    device_id: row.device_id,
+    timestamp: new Date().toISOString(),
+  });
   return res.json({ success: true, message: 'Anomali berhasil di-resolve.' });
 });
 

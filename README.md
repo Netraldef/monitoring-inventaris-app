@@ -29,7 +29,7 @@ Perangkat terpantau
 - Daftar anomali aktif dan tindakan untuk menandai anomali sebagai selesai.
 - Cache heartbeat lokal pada agent ketika koneksi backend terputus.
 
-> Dashboard memperbarui data secara berkala (polling), sehingga grafik dan metrik mendekati real-time sesuai interval pembaruan aplikasi.
+> Dashboard menerima pembaruan backend melalui Server-Sent Events (SSE). Status koneksi di header menunjukkan koneksi browser ke backend; perangkat menjadi online hanya setelah agent mengirim heartbeat.
 
 ## Persyaratan
 
@@ -67,7 +67,7 @@ Kunci yang tersedia pada `backend/.env.example`:
 | `THRESHOLD_RAM` | Ambang anomali penggunaan RAM (%) | `90` |
 | `THRESHOLD_DISK` | Ambang anomali penggunaan disk (%) | `90` |
 | `THRESHOLD_BATTERY` | Ambang baterai lemah (%) | `20` |
-| `OFFLINE_THRESHOLD_MINUTES` | Waktu tanpa heartbeat sebelum perangkat dianggap offline | `5` |
+| `OFFLINE_THRESHOLD_SECONDS` | Waktu tanpa heartbeat sebelum perangkat dianggap offline | `15` |
 
 Kunci agent tersedia pada `agent/.env.example`: `BACKEND_URL` untuk alamat API, `HEARTBEAT_INTERVAL` untuk interval heartbeat dalam detik, dan `ANDROID_ROOT` opsional untuk deteksi Android pada Termux.
 
@@ -83,6 +83,16 @@ npm install
 
 ## Menjalankan di Lokal
 
+### Jalankan backend dan agent bersama
+
+Di terminal pada root proyek:
+
+```bash
+node start-all.js
+```
+
+Launcher memakai backend yang sudah aktif atau menjalankannya jika belum tersedia. Launcher memulai agent jika belum ada heartbeat baru dari perangkat lokal. Tekan `Ctrl+C` untuk menghentikan proses yang dimulai launcher.
+
 ### Jalankan backend dan dashboard
 
 Di terminal pertama:
@@ -91,7 +101,6 @@ Di terminal pertama:
 cd backend
 npm start
 ```
-
 Backend berjalan pada `http://localhost:3000` secara default. Buka alamat tersebut untuk dashboard. Endpoint pemeriksaan status tersedia di `http://localhost:3000/api`.
 
 ### Jalankan agent
@@ -106,6 +115,37 @@ npm start
 Pada proses pertama, agent mendaftarkan perangkat ke backend. Identitas dan API key disimpan lokal di `agent/device.json`; file tersebut tidak untuk dibagikan atau dimasukkan ke Git. Agent kemudian mengirim heartbeat mengikuti `HEARTBEAT_INTERVAL`.
 
 Jika backend berjalan pada komputer lain di jaringan, ubah `BACKEND_URL` dalam `agent/.env` menjadi alamat IP komputer backend, misalnya `http://192.168.1.10:3000`.
+
+## Cara Menjalankan Agent di HP Android (Termux)
+
+Pastikan HP Android dan laptop/PC backend terhubung pada **jaringan Wi-Fi yang sama**, serta Windows Firewall mengizinkan port `3000`.
+
+1. **Instal Node.js di Termux**
+   ```bash
+   pkg update && pkg upgrade -y
+   pkg install nodejs -y
+   ```
+   *(Opsional: pasang paket `termux-api` dan aplikasi Termux:API jika ingin membaca persentase baterai secara langsung.)*
+
+2. **Salin folder `agent/` ke HP Android**
+   Salin `agent/agent.js`, `agent/package.json`, dan `agent/.env` ke penyimpanan Termux (jangan menyalin `device.json` atau `node_modules` dari laptop), lalu pasang dependensi:
+   ```bash
+   cd ~/agent
+   npm install
+   ```
+
+3. **Atur alamat server di `agent/.env`**
+   Lihat alamat **LAN** yang dicetak di terminal saat backend dinyalakan (misalnya `http://192.168.1.10:3000`), lalu isi ke `agent/.env`:
+   ```env
+   SERVER_URL=http://<IP_LAPTOP>:3000
+   HEARTBEAT_INTERVAL=2
+   ```
+
+4. **Jalankan Agent**
+   ```bash
+   node agent.js
+   ```
+   Perangkat Android akan otomatis terdeteksi sebagai platform `android` (arm64) beserta model HP, versi Android, kapasitas RAM, penyimpanan internal, dan tampil di dashboard web.
 
 ## Endpoint API Utama
 

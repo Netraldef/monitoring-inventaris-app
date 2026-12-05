@@ -1,32 +1,29 @@
 /**
- * app.js  —  Frontend logic untuk Monitoring Inventaris Dashboard
+ * app.js  —  Frontend logic untuk Monitoring Inventaris Dashboard (True Real-Time SSE)
  */
 'use strict';
 
-// Gunakan origin saat ini jika dilayani langsung oleh backend (port 3000),
-// atau fallback ke http://localhost:3000/api jika dibuka lewat Live Server / static server lain.
-const API_BASE =
-  window.location.protocol.startsWith('http') && window.location.port === '3000'
-    ? `${window.location.origin}/api`
-    : 'http://localhost:3000/api';
-
-const REFRESH_INTERVAL_MS = 10000;
-const CHART_UI_FONT = "'Plus Jakarta Sans', sans-serif";
-const CHART_TECH_FONT = "'JetBrains Mono', monospace";
+// Selalu arahkan ke backend Express di http://localhost:3000 secara eksplisit
+// agar tetap berfungsi baik dari http://localhost:3000, Live Server, maupun file://
+const BASE_URL = 'http://localhost:3000';
+const API_BASE = `${BASE_URL}/api`;
 
 let selectedDeviceId = null;
 let telemetryChart = null;
-let refreshTimer = null;
+let eventSource = null;
+let isRefreshing = false;
+let pendingRefresh = false;
 
 // ── DOM Elements ─────────────────────────────────────────────────────────────
 const elClock             = document.getElementById('clock');
 const elConnDot           = document.getElementById('conn-dot');
+const elConnStatus        = document.getElementById('conn-status');
+const elConnBadge         = document.getElementById('conn-badge');
 const elStatTotal         = document.getElementById('stat-total');
 const elStatOnline        = document.getElementById('stat-online');
 const elStatOffline       = document.getElementById('stat-offline');
 const elStatAnomaly       = document.getElementById('stat-anomaly');
 const elDeviceList        = document.getElementById('device-list');
-const elBtnRefresh        = document.getElementById('btn-refresh');
 const elDetailTitle       = document.getElementById('detail-title');
 const elDetailPlaceholder = document.getElementById('detail-placeholder');
 const elDetailContent     = document.getElementById('detail-content');
@@ -61,7 +58,6 @@ function escapeHtml(str) {
 
 function formatUtcTime(isoOrSql) {
   if (!isoOrSql) return '—';
-  // SQLite datetime('now','utc') menghasilkan 'YYYY-MM-DD HH:MM:SS' tanpa zona waktu
   const normalized = isoOrSql.includes('T') ? isoOrSql : `${isoOrSql.replace(' ', 'T')}Z`;
   const d = new Date(normalized);
   if (Number.isNaN(d.getTime())) return isoOrSql;
@@ -88,8 +84,56 @@ function getFillClass(pct) {
   return 'fill--green';
 }
 
+function platformIcon(platform) {
+  const p = (platform || '').toLowerCase();
+  if (p.includes('win')) return '🪟';
+  if (p.includes('android')) return '📱';
+  if (p.includes('darwin') || p.includes('mac')) return '🍎';
+  if (p.includes('linux')) return '🐧';
+  return '💻';
+}
+
+function formatPlatformLabel(platform, osDistro) {
+  const p = (platform || '').toLowerCase();
+  const d = (osDistro || '').toLowerCase();
+  if (p.includes('android') || d.includes('android')) return 'Android';
+  if (p.includes('win')) return 'Windows';
+  if (p.includes('darwin') || p.includes('mac')) return 'macOS';
+  if (p.includes('linux')) return 'Linux';
+  return platform || '—';
+}
+
+function setConnectionState(isOnline, errorMsg = '') {
+  elConnDot.classList.toggle('online', isOnline);
+  elConnDot.classList.toggle('offline', !isOnline);
+  if (elConnStatus) {
+    elConnStatus.textContent = isOnline ? 'Backend terhubung' : 'Backend terputus';
+    elConnStatus.classList.toggle('online', isOnline);
+    elConnStatus.classList.toggle('offline', !isOnline);
+  }
+  const titleText = isOnline
+    ? 'Terhubung ke backend via Server-Sent Events (SSE)'
+    : `Terputus dari backend${errorMsg ? ` (${errorMsg})` : ''}`;
+  elConnDot.title = titleText;
+  if (elConnBadge) elConnBadge.title = titleText;
+}
+
+/**
+ * Update innerHTML hanya jika konten berubah, sambil menjaga posisi scroll.
+ */
+function updateHtmlSilent(el, nextHtml) {
+  if (el.innerHTML === nextHtml) return false;
+  const prevScroll = el.scrollTop;
+  el.innerHTML = nextHtml;
+  el.scrollTop = prevScroll;
+  return true;
+}
+
 async function fetchJson(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, options);
+  const res = await fetch(`${API_BASE}${path}`, {
+    cache: 'no-store',
+    ...options,
+  });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -111,11 +155,16 @@ async function loadDevices() {
   const devices = json.data || [];
 
   if (devices.length === 0) {
-    elDeviceList.innerHTML = '<div class="placeholder">Belum ada perangkat terdaftar.</div>';
+    updateHtmlSilent(elDeviceList, '<div class="placeholder">Belum ada perangkat terdaftar.</div>');
     return;
   }
 
-  elDeviceList.innerHTML = devices
+  // Otomatis pilih perangkat pertama jika belum ada yang dipilih
+  if (!selectedDeviceId && devices.length > 0) {
+    selectedDeviceId = devices[0].device_id;
+  }
+
+  const nextHtml = devices
     .map((dev) => {
       const isSelected = dev.device_id === selectedDeviceId;
       const statusCls = ['online', 'offline', 'warning'].includes(dev.status) ? dev.status : 'offline';
@@ -123,12 +172,15 @@ async function loadDevices() {
       const cpuCls = getCpuClass(dev.cpu_usage_pct);
       const displayName = dev.label ? `${dev.label} (${dev.hostname})` : dev.hostname || dev.device_id;
 
+      const platformText = formatPlatformLabel(dev.platform, dev.os_distro);
+      const archText = dev.arch ? ` (${dev.arch})` : '';
+
       return `
         <div class="device-item ${isSelected ? 'selected' : ''}" data-id="${escapeHtml(dev.device_id)}">
           <span class="device-status ${statusCls}" title="${escapeHtml(statusCls)}"></span>
           <div class="device-info">
-            <div class="device-name">${escapeHtml(displayName)}</div>
-            <div class="device-meta">${escapeHtml(dev.platform || '—')} · ${escapeHtml(dev.ip_address || 'No IP')}</div>
+            <div class="device-name">${platformIcon(dev.platform)} ${escapeHtml(displayName)}</div>
+            <div class="device-meta">${escapeHtml(platformText + archText)} · ${escapeHtml(dev.ip_address || 'No IP')}</div>
           </div>
           <span class="device-cpu ${cpuCls}">CPU ${cpuText}</span>
         </div>
@@ -136,23 +188,13 @@ async function loadDevices() {
     })
     .join('');
 
-  elDeviceList.querySelectorAll('.device-item').forEach((item) => {
-    item.addEventListener('click', () => {
-      selectDevice(item.dataset.id);
-    });
-  });
-
-  // Otomatis pilih perangkat pertama jika belum ada yang dipilih
-  if (!selectedDeviceId && devices.length > 0) {
-    selectDevice(devices[0].device_id);
-  }
+  updateHtmlSilent(elDeviceList, nextHtml);
 }
 
 // ── Render: Device Detail ────────────────────────────────────────────────────
 async function selectDevice(deviceId) {
   selectedDeviceId = deviceId;
 
-  // Highlight item aktif di sidebar
   elDeviceList.querySelectorAll('.device-item').forEach((el) => {
     el.classList.toggle('selected', el.dataset.id === deviceId);
   });
@@ -167,34 +209,44 @@ async function loadDeviceDetail(deviceId) {
   ]);
 
   const dev = detailRes.data;
-  const telLogs = (telRes.data || []).slice().reverse(); // urutkan lama -> baru untuk grafik
+  const telLogs = (telRes.data || []).slice().reverse();
 
   elDetailPlaceholder.classList.add('hidden');
   elDetailContent.classList.remove('hidden');
 
   const statusLabel = (dev.status || 'offline').toUpperCase();
-  elDetailTitle.innerHTML = `
-    <span>${escapeHtml(dev.hostname || dev.device_id)} — <small>${escapeHtml(statusLabel)}</small></span>
-    <button class="btn btn--sm btn--ghost" id="btn-history">Riwayat Lengkap</button>
+  const titleHtml = `
+    <span>${platformIcon(dev.platform)} ${escapeHtml(dev.hostname || dev.device_id)} — <small>${escapeHtml(statusLabel)}</small></span>
+    <button class="btn btn--sm btn--ghost" id="btn-history" style="margin-left:auto">📋 Riwayat Lengkap</button>
   `;
-  const btnHistory = document.getElementById('btn-history');
-  if (btnHistory) {
-    btnHistory.addEventListener('click', () => openHistoryModal(deviceId, dev.hostname));
+  if (elDetailTitle.innerHTML !== titleHtml) {
+    elDetailTitle.innerHTML = titleHtml;
+    const btnHistory = document.getElementById('btn-history');
+    if (btnHistory) {
+      btnHistory.addEventListener('click', () => openHistoryModal(deviceId, dev.hostname));
+    }
   }
 
   // Spesifikasi Hardware
+  const platformLabel = formatPlatformLabel(dev.platform, dev.os_distro);
+  const osValue = dev.os_distro
+    ? `${dev.os_distro}${dev.os_release ? ` ${dev.os_release}` : ''}`
+    : `${platformLabel}${dev.os_release ? ` ${dev.os_release}` : ''}`;
+
   const specs = [
-    { label: 'OS / Distro', value: `${dev.os_distro || dev.platform || '—'} ${dev.os_release || ''}`.trim() },
+    { label: 'Model / Hostname', value: dev.hostname || '—' },
+    { label: 'Platform / OS', value: `${platformLabel} — ${osValue}`.trim() },
     { label: 'Arsitektur', value: dev.arch || '—' },
-    { label: 'CPU', value: dev.cpu_brand || '—' },
-    { label: 'Core / Speed', value: `${dev.cpu_cores || '—'} cores @ ${dev.cpu_speed_ghz || '—'} GHz` },
-    { label: 'Total RAM', value: dev.ram_total_gb != null ? `${dev.ram_total_gb} GB` : '—' },
-    { label: 'Total Disk', value: dev.disk_total_gb != null ? `${dev.disk_total_gb} GB` : '—' },
+    { label: 'CPU / SoC', value: dev.cpu_brand || '—' },
+    { label: 'Core fisik / clock nominal', value: `${dev.cpu_cores || '—'} core${dev.cpu_speed_ghz ? ` @ ${dev.cpu_speed_ghz} GHz` : ''}` },
+    { label: 'RAM terpasang', value: dev.ram_total_gb != null ? `${dev.ram_total_gb} GiB` : '—' },
+    { label: 'Volume sistem', value: dev.disk_total_gb != null ? `${dev.disk_total_gb} GiB` : '—' },
     { label: 'IP Address', value: dev.latest_telemetry?.ip_address || '—' },
+    { label: 'MAC Address', value: dev.latest_telemetry?.mac_address || '—' },
     { label: 'Last Seen', value: formatUtcTime(dev.last_seen_at) },
   ];
 
-  elSpecGrid.innerHTML = specs
+  const specHtml = specs
     .map(
       (s) => `
       <div class="spec-item">
@@ -203,61 +255,69 @@ async function loadDeviceDetail(deviceId) {
       </div>`
     )
     .join('');
+  updateHtmlSilent(elSpecGrid, specHtml);
 
-  // Metrik Real-time
+  // Metrik Real-time (redup jika perangkat sedang OFFLINE)
   const latest = dev.latest_telemetry;
-  if (!latest) {
-    elMetricsRow.innerHTML = '<div class="placeholder">Belum ada data telemetri.</div>';
-  } else {
+  const isOffline = (dev.status || 'offline') !== 'online';
+  let metricsHtml = '<div class="placeholder">Belum ada data telemetri.</div>';
+  if (latest) {
     const metrics = [
       { label: 'CPU Usage', pct: latest.cpu_usage_pct, sub: '' },
       {
         label: 'RAM Usage',
         pct: latest.ram_usage_pct,
-        sub: latest.ram_used_gb != null ? `${latest.ram_used_gb} GB terpakai` : '',
+        sub: latest.ram_used_gb != null ? `${latest.ram_used_gb} GiB aktif` : '',
       },
       {
-        label: 'Disk Usage',
+        label: 'Volume Sistem',
         pct: latest.disk_usage_pct,
-        sub: latest.disk_used_gb != null ? `${latest.disk_used_gb} GB terpakai` : '',
+        sub: latest.disk_used_gb != null ? `${latest.disk_used_gb} GiB terpakai` : '',
       },
     ];
 
     if (latest.battery_pct != null) {
       metrics.push({
-        label: 'Baterai',
+        label: latest.battery_charging ? 'Baterai ⚡' : 'Baterai',
         pct: latest.battery_pct,
         sub: latest.battery_charging ? 'Sedang mengisi' : 'Tidak mengisi',
       });
     }
 
-    elMetricsRow.innerHTML = metrics
-      .map((m) => {
-        const val = m.pct != null ? Number(m.pct).toFixed(1) : '—';
-        const barWidth = m.pct != null ? Math.min(100, Math.max(0, Number(m.pct))) : 0;
-        const fillCls = getFillClass(m.pct);
-        return `
-          <div class="metric-card">
-            <div class="metric-card__label">${escapeHtml(m.label)}</div>
-            <div class="metric-card__value">${val}${m.pct != null ? '%' : ''}</div>
-            <div class="metric-card__bar">
-              <div class="metric-card__fill ${fillCls}" style="width:${barWidth}%"></div>
-            </div>
-            ${m.sub ? `<div class="device-meta" style="margin-top:.3rem">${escapeHtml(m.sub)}</div>` : ''}
-          </div>
-        `;
-      })
-      .join('');
-  }
+    const lastTelemetryAt = formatUtcTime(latest.recorded_at || dev.last_seen_at);
+    const offlineNotice = isOffline
+      ? `<div class="metrics-offline-note">⚠ Agent offline · angka ini adalah telemetri terakhir pada ${escapeHtml(lastTelemetryAt)}</div>`
+      : '';
 
-  // Grafik Chart.js
+    metricsHtml =
+      offlineNotice +
+      metrics
+        .map((m) => {
+          const val = m.pct != null ? Number(m.pct).toFixed(1) : '—';
+          const barWidth = m.pct != null ? Math.min(100, Math.max(0, Number(m.pct))) : 0;
+          const fillCls = isOffline ? 'fill--muted' : getFillClass(m.pct);
+          return `
+            <div class="metric-card ${isOffline ? 'metric-card--offline' : ''}">
+              <div class="metric-card__label">${escapeHtml(m.label)}</div>
+              <div class="metric-card__value">${val}${m.pct != null ? '%' : ''}</div>
+              <div class="metric-card__bar">
+                <div class="metric-card__fill ${fillCls}" style="width:${barWidth}%"></div>
+              </div>
+              ${m.sub ? `<div class="device-meta" style="margin-top:.3rem">${escapeHtml(m.sub)}</div>` : ''}
+            </div>
+          `;
+        })
+        .join('');
+  }
+  updateHtmlSilent(elMetricsRow, metricsHtml);
+
+  // Grafik Chart.js (silent update tanpa animasi ulang)
   renderTelemetryChart(telLogs);
 
   // Anomali perangkat ini
   const devAnoms = dev.active_anomalies || [];
   elAnomalyCountBadge.textContent = devAnoms.length;
-  elAnomalyListDev.innerHTML = renderAnomalyItems(devAnoms, false);
-  attachResolveHandlers(elAnomalyListDev);
+  updateHtmlSilent(elAnomalyListDev, renderAnomalyItems(devAnoms, false));
 }
 
 function renderTelemetryChart(logs) {
@@ -284,24 +344,24 @@ function renderTelemetryChart(logs) {
         {
           label: 'CPU %',
           data: cpuData,
-          borderColor: '#2563eb',
-          backgroundColor: 'rgba(37,99,235,0.10)',
+          borderColor: '#3b82f6',
+          backgroundColor: 'rgba(59,130,246,0.12)',
           tension: 0.3,
           fill: true,
         },
         {
           label: 'RAM %',
           data: ramData,
-          borderColor: '#10b981',
-          backgroundColor: 'rgba(16,185,129,0.08)',
+          borderColor: '#22c55e',
+          backgroundColor: 'rgba(34,197,94,0.08)',
           tension: 0.3,
           fill: false,
         },
         {
           label: 'Disk %',
           data: diskData,
-          borderColor: '#d97706',
-          backgroundColor: 'rgba(217,119,6,0.08)',
+          borderColor: '#f97316',
+          backgroundColor: 'rgba(249,115,22,0.08)',
           tension: 0.3,
           fill: false,
         },
@@ -310,30 +370,25 @@ function renderTelemetryChart(logs) {
     options: {
       responsive: true,
       animation: false,
-      font: { family: CHART_UI_FONT },
       scales: {
         y: {
           min: 0,
           max: 100,
-          grid: { color: '#e2e5e9' },
-          ticks: { color: '#64748b', font: { family: CHART_TECH_FONT, size: 11 } },
+          grid: { color: 'rgba(255,255,255,0.06)' },
+          ticks: { color: '#7a8099' },
         },
         x: {
           grid: { display: false },
-          ticks: { color: '#64748b', maxTicksLimit: 8, font: { family: CHART_TECH_FONT, size: 10 } },
+          ticks: { color: '#7a8099', maxTicksLimit: 8 },
         },
       },
       plugins: {
         legend: {
-          labels: { color: '#475569', boxWidth: 12, font: { family: CHART_UI_FONT, size: 11, weight: '600' } },
+          labels: { color: '#e2e6f0', boxWidth: 12 },
         },
       },
     },
   });
-
-  if (document.fonts?.ready) {
-    document.fonts.ready.then(() => telemetryChart?.update('none'));
-  }
 }
 
 // ── Render: Anomalies ────────────────────────────────────────────────────────
@@ -353,35 +408,32 @@ function renderAnomalyItems(anomalies, showHostname) {
             <div class="anomaly-item__msg">${escapeHtml(prefix + a.message)}</div>
             <div class="anomaly-item__time">${escapeHtml(a.anomaly_type)} · ${formatUtcTime(a.detected_at)}</div>
           </div>
-          <button class="btn btn--sm btn--resolve anomaly-item__btn" data-resolve-id="${a.id}">Resolve</button>
+          <button class="btn btn--sm btn--resolve anomaly-item__btn" data-resolve-id="${a.id}">✓ Resolve</button>
         </div>
       `;
     })
     .join('');
 }
 
-function attachResolveHandlers(container) {
-  container.querySelectorAll('[data-resolve-id]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.resolveId;
-      btn.disabled = true;
-      try {
-        await fetchJson(`/anomalies/${encodeURIComponent(id)}/resolve`, { method: 'PATCH' });
-        await refreshAll();
-      } catch (err) {
-        console.error('Gagal resolve anomali:', err);
-        btn.disabled = false;
-      }
-    });
-  });
+async function handleResolveClick(e) {
+  const btn = e.target.closest('[data-resolve-id]');
+  if (!btn) return;
+  const id = btn.dataset.resolveId;
+  btn.disabled = true;
+  try {
+    await fetchJson(`/anomalies/${encodeURIComponent(id)}/resolve`, { method: 'PATCH' });
+    await refreshAll();
+  } catch (err) {
+    console.error('Gagal resolve anomali:', err);
+    btn.disabled = false;
+  }
 }
 
 async function loadGlobalAnomalies() {
   const json = await fetchJson('/anomalies');
   const rows = json.data || [];
   elGlobalAnomBadge.textContent = rows.length;
-  elAnomalyGlobalList.innerHTML = renderAnomalyItems(rows, true);
-  attachResolveHandlers(elAnomalyGlobalList);
+  updateHtmlSilent(elAnomalyGlobalList, renderAnomalyItems(rows, true));
 }
 
 // ── Modal: Riwayat Telemetri Lengkap ─────────────────────────────────────────
@@ -436,31 +488,71 @@ window.closeModal = function closeModal() {
   elModalOverlay.classList.add('hidden');
 };
 
-// ── Refresh Cycle ────────────────────────────────────────────────────────────
+// ── Refresh Cycle & Server-Sent Events (SSE) ─────────────────────────────────
 async function refreshAll() {
+  if (isRefreshing) {
+    pendingRefresh = true;
+    return;
+  }
+  isRefreshing = true;
+
   try {
     await Promise.all([loadSummary(), loadDevices(), loadGlobalAnomalies()]);
     if (selectedDeviceId) {
       await loadDeviceDetail(selectedDeviceId);
     }
-    elConnDot.classList.add('online');
-    elConnDot.classList.remove('offline');
-    elConnDot.title = 'Terhubung ke backend';
+    setConnectionState(true);
   } catch (err) {
-    console.error('[DASHBOARD] Gagal terhubung ke backend:', err);
-    elConnDot.classList.add('offline');
-    elConnDot.classList.remove('online');
-    elConnDot.title = `Terputus (${err.message})`;
+    console.error('[DASHBOARD] Gagal memuat data dari backend:', err);
+    setConnectionState(false, err.message);
+  } finally {
+    isRefreshing = false;
+    if (pendingRefresh) {
+      pendingRefresh = false;
+      refreshAll();
+    }
   }
 }
 
-// ── Init ─────────────────────────────────────────────────────────────────────
+function connectStream() {
+  if (eventSource) {
+    eventSource.close();
+  }
+
+  eventSource = new EventSource(`${API_BASE}/stream`);
+
+  eventSource.addEventListener('connected', () => {
+    setConnectionState(true);
+    refreshAll();
+  });
+
+  eventSource.addEventListener('update', () => {
+    setConnectionState(true);
+    refreshAll();
+  });
+
+  eventSource.onopen = () => {
+    setConnectionState(true);
+  };
+
+  eventSource.onerror = () => {
+    setConnectionState(false, 'Menghubungkan ulang...');
+    // EventSource otomatis mencoba reconnect sesuai retry header (3 detik)
+  };
+}
+
+// ── Event Delegation & Init ──────────────────────────────────────────────────
+elDeviceList.addEventListener('click', (e) => {
+  const item = e.target.closest('.device-item');
+  if (!item || !item.dataset.id) return;
+  selectDevice(item.dataset.id);
+});
+
+elAnomalyListDev.addEventListener('click', handleResolveClick);
+elAnomalyGlobalList.addEventListener('click', handleResolveClick);
+
 updateClock();
 setInterval(updateClock, 1000);
 
-elBtnRefresh.addEventListener('click', () => {
-  refreshAll();
-});
-
 refreshAll();
-refreshTimer = setInterval(refreshAll, REFRESH_INTERVAL_MS);
+connectStream();

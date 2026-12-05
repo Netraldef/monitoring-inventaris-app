@@ -1,4 +1,4 @@
-﻿/**
+/**
  * routes/summary.js  —  dipasang di /api/dashboard
  *
  * GET /api/dashboard/summary  → ringkasan widget header dashboard
@@ -7,16 +7,12 @@
 
 const express = require('express');
 const { db }  = require('../db/database');
+const { refreshOfflineStatus } = require('../utils/refreshOfflineStatus');
 const router  = express.Router();
 
 router.get('/summary', (req, res) => {
   // Pastikan status offline diperbarui sebelum query
-  const mins = parseInt(process.env.OFFLINE_THRESHOLD_MINUTES) || 5;
-  db.prepare(`
-    UPDATE devices SET status='offline'
-    WHERE status='online'
-      AND last_seen_at < datetime('now','utc','-' || ? || ' minutes')
-  `).run(mins);
+  refreshOfflineStatus();
 
   const statRows = db.prepare(
     "SELECT status, COUNT(*) as c FROM devices GROUP BY status"

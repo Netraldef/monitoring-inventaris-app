@@ -1,4 +1,4 @@
-﻿/**
+/**
  * routes/auth.js  —  POST /api/auth/register
  *
  * Alur:
@@ -13,6 +13,7 @@
 const express = require('express');
 const crypto  = require('crypto');
 const { db }  = require('../db/database');
+const { broadcast } = require('../utils/sseClients');
 
 const router = express.Router();
 
@@ -48,6 +49,7 @@ router.post('/register', (req, res) => {
              device_id);
 
       console.log(`[AUTH] Re-registrasi: ${existing.hostname} (${device_id})`);
+      broadcast('update', { reason: 'device_registered', device_id, timestamp: new Date().toISOString() });
       return res.status(200).json({
         success: true, message: 'Data inventaris diperbarui.',
         api_key: existing.api_key, device_id,
@@ -72,6 +74,7 @@ router.post('/register', (req, res) => {
     );
 
     console.log(`[AUTH] Perangkat baru terdaftar: ${hostname} (${device_id})`);
+    broadcast('update', { reason: 'device_registered', device_id, timestamp: new Date().toISOString() });
     return res.status(201).json({
       success: true, message: 'Perangkat berhasil didaftarkan.',
       api_key: apiKey, device_id,

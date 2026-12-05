@@ -1,0 +1,11 @@
+{
+  "name": "monitoring-inventaris-app",
+  "version": "1.0.0",
+  "description": "Sistem Monitoring Inventaris Cerdas Multi-Platform Menggunakan Agent Berbasis Node.js",
+  "private": true,
+  "scripts": {
+    "start": "node start-all.js",
+    "start:backend": "npm --prefix backend start",
+    "start:agent": "npm --prefix agent start"
+  }
+}

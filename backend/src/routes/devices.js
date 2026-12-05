@@ -1,4 +1,4 @@
-﻿/**
+/**
  * routes/devices.js  —  dipasang di /api/devices
  *
  * GET  /api/devices                          → daftar semua perangkat
@@ -11,39 +11,9 @@
 
 const express = require('express');
 const { db }  = require('../db/database');
+const { refreshOfflineStatus } = require('../utils/refreshOfflineStatus');
 
 const router = express.Router();
-
-// ── Helper: perbarui status offline ──────────────────────────────────────────
-function refreshOfflineStatus() {
-  const mins = parseInt(process.env.OFFLINE_THRESHOLD_MINUTES) || 5;
-  const changed = db.prepare(`
-    UPDATE devices SET status='offline'
-    WHERE status='online'
-      AND last_seen_at < datetime('now','utc','-' || ? || ' minutes')
-  `).run(mins);
-
-  if (changed.changes > 0) {
-    // Catat anomali device_offline (hanya jika belum ada yang aktif)
-    const offlined = db.prepare(`
-      SELECT device_id FROM devices
-      WHERE status='offline'
-        AND last_seen_at < datetime('now','utc','-' || ? || ' minutes')
-    `).all(mins);
-
-    for (const d of offlined) {
-      const dup = db.prepare(
-        'SELECT id FROM anomaly_logs WHERE device_id=? AND anomaly_type=? AND is_resolved=0 LIMIT 1'
-      ).get(d.device_id, 'device_offline');
-      if (!dup) {
-        db.prepare(`
-          INSERT INTO anomaly_logs (device_id, anomaly_type, severity, message)
-          VALUES (?, 'device_offline', 'critical', ?)
-        `).run(d.device_id, `Perangkat tidak mengirim heartbeat selama lebih dari ${mins} menit`);
-      }
-    }
-  }
-}
 
 // GET /api/devices
 router.get('/', (req, res) => {

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * routes/heartbeat.js  —  POST /api/heartbeat
  *
  * Menerima data telemetri dari agent setiap interval (default 30 detik).
@@ -10,6 +10,7 @@
 const express      = require('express');
 const { db }       = require('../db/database');
 const authenticate = require('../middleware/authenticate');
+const { broadcast } = require('../utils/sseClients');
 
 const router = express.Router();
 
@@ -120,6 +121,12 @@ router.post('/', authenticate, (req, res) => {
     });
 
     const detected = process();
+
+    broadcast('update', {
+      reason: 'heartbeat',
+      device_id: device.device_id,
+      timestamp: new Date().toISOString(),
+    });
 
     return res.status(200).json({
       success: true, message: 'Heartbeat diterima.', timestamp: new Date().toISOString(),

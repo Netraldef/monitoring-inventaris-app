@@ -1,9 +1,10 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Monitoring Inventaris — Dashboard</title>
+  <link rel="icon" href="data:," />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -23,7 +24,10 @@
   </div>
   <div class="topbar__meta">
     <span id="clock" class="topbar__clock"></span>
-    <span class="topbar__dot" id="conn-dot" title="Status koneksi backend"></span>
+    <div class="topbar__conn" id="conn-badge" title="Status koneksi backend">
+      <span class="topbar__dot" id="conn-dot"></span>
+      <span class="topbar__status" id="conn-status">Menghubungkan...</span>
+    </div>
   </div>
 </header>
 
@@ -57,7 +61,10 @@
     <section class="panel panel--devices">
       <div class="panel__header">
         <h2 class="panel__title">Perangkat Terdaftar</h2>
-        <button class="btn btn--sm btn--ghost" id="btn-refresh" title="Refresh">Refresh</button>
+        <span class="stream-badge" title="Pembaruan otomatis melalui Server-Sent Events (SSE)">
+          <span class="stream-badge__dot" aria-hidden="true"></span>
+          <span>Aliran event backend</span>
+        </span>
       </div>
       <div class="device-list" id="device-list">
         <div class="placeholder">Memuat data perangkat...</div>

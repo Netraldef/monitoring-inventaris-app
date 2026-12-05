@@ -13,6 +13,7 @@ require('dotenv').config();
 const express = require('express');
 const cors    = require('cors');
 const path    = require('path');
+const os      = require('os');
 
 const { initDatabase } = require('./db/database');
 
@@ -39,8 +40,12 @@ app.use('/api/devices',   devicesRouter);          // /api/devices/*
 // Endpoint terpisah agar tidak bentrok dengan /api/devices/*
 const anomalyRouter  = require('./routes/anomalies');
 const summaryRouter  = require('./routes/summary');
+const streamRouter   = require('./routes/stream');
+const { broadcast, getClientCount } = require('./utils/sseClients');
+const { refreshOfflineStatus }      = require('./utils/refreshOfflineStatus');
 app.use('/api/anomalies', anomalyRouter);
 app.use('/api/dashboard', summaryRouter);
+app.use('/api/stream',    streamRouter);
 
 // Health-check
 app.get('/api', (req, res) => {
@@ -59,18 +64,47 @@ app.use((err, req, res, next) => {
   res.status(500).json({ success: false, message: 'Internal server error.' });
 });
 
+function getLanUrls(port) {
+  const urls = [];
+  const nets = os.networkInterfaces();
+  for (const [iface, addrs] of Object.entries(nets)) {
+    for (const addr of (addrs || [])) {
+      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+        urls.push({ iface, url: `http://${addr.address}:${port}` });
+      }
+    }
+  }
+  return urls;
+}
+
 // ── Boot sequence ────────────────────────────────────────────────────────────
 async function start() {
   await initDatabase();          // tunggu WASM siap + schema terbuat
 
-  app.listen(PORT, () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log('================================================');
     console.log(' Monitoring Inventaris Backend  -  RUNNING');
     console.log('================================================');
-    console.log(` URL      : http://localhost:${PORT}`);
+    console.log(` Lokal    : http://localhost:${PORT}`);
+    const lanUrls = getLanUrls(PORT);
+    if (lanUrls.length > 0) {
+      for (const item of lanUrls) {
+        console.log(` LAN      : ${item.url} (${item.iface})`);
+      }
+    } else {
+      console.log(' LAN      : (tidak ada antarmuka IPv4 LAN aktif)');
+    }
     console.log(` Database : ${process.env.DB_PATH || './data/inventaris.db'}`);
     console.log('================================================');
   });
+
+  // Pantau timeout perangkat offline dan push ke dashboard via SSE
+  setInterval(() => {
+    if (getClientCount() === 0) return;
+    if (refreshOfflineStatus()) {
+      broadcast('update', { reason: 'device_offline', timestamp: new Date().toISOString() });
+    }
+  }, 5000);
 }
 
 start().catch(err => {
